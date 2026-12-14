@@ -13,8 +13,9 @@
     onclose,
   }: { disks: Disk[]; initialDisk: number; initialSeries: string; fahrenheit: boolean; onclose: () => void } = $props();
 
+  // Track the disk by kernel id, not list position: a refresh may reorder the list.
   // svelte-ignore state_referenced_locally
-  let diskIdx = $state(initialDisk);
+  let diskId = $state(disks[initialDisk]?.id ?? '');
   // svelte-ignore state_referenced_locally
   let series = $state(initialSeries);
   let available = $state<string[]>([]);
@@ -36,7 +37,7 @@
     UncorrectableSectorCount: 'Uncorrectable Sectors (raw)',
   };
 
-  const disk = $derived(disks[diskIdx]);
+  const disk = $derived(disks.find((d) => d.id === diskId));
 
   function label(s: string) {
     if (LABELS[s]) return LABELS[s];
@@ -45,23 +46,30 @@
     return `${s} ${a ? a.name : ''} (current)`.trim();
   }
 
+  // History requests can finish out of order when the user switches quickly; a stale
+  // reply must not overwrite a newer one, so each effect run drops its reply when superseded.
   $effect(() => {
-    const d = disks[diskIdx];
+    const d = disk;
     if (!d) return;
+    let stale = false;
     api.historySeries(historyKey(d)).then((list) => {
+      if (stale) return;
       available = list;
       if (!list.includes(series)) series = list.includes('Temperature') ? 'Temperature' : (list[0] ?? '');
     });
+    return () => (stale = true);
   });
 
   $effect(() => {
-    const d = disks[diskIdx];
+    const d = disk;
     const s = series;
     if (!d || !s) {
       points = [];
       return;
     }
-    api.history(historyKey(d), s).then((p) => (points = p));
+    let stale = false;
+    api.history(historyKey(d), s).then((p) => !stale && (points = p));
+    return () => (stale = true);
   });
 
   $effect(() => {
@@ -120,9 +128,9 @@
   <div class="modal graph" role="dialog" aria-modal="true" aria-label="History graph">
     <h2>History graph</h2>
     <div class="controls">
-      <select bind:value={diskIdx} aria-label="Disk">
-        {#each disks as d, i}
-          <option value={i}>{d.model} ({d.id})</option>
+      <select bind:value={diskId} aria-label="Disk">
+        {#each disks as d (d.id)}
+          <option value={d.id}>{d.model} ({d.id})</option>
         {/each}
       </select>
       <select bind:value={series} aria-label="Series" disabled={available.length === 0}>

@@ -14,7 +14,7 @@ env:
   CARGO_TERM_COLOR: always
   # Prebuilt from tauri-apps/tauri releases (seconds instead of a 5-7 min `cargo install`).
   # Bump by hand: gh release list -R tauri-apps/tauri | grep tauri-cli-v2
-  TAURI_CLI_VERSION: 2.12.6
+  TAURI_CLI_VERSION: 2.13.1
 
 jobs:
   build:

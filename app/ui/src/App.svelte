@@ -51,6 +51,7 @@
   const refresh = () => run(api.refresh);
 
   async function elevate() {
+    if (elevating) return;
     elevating = true;
     await run(api.elevate);
     elevating = false;
@@ -95,7 +96,7 @@
       label: 'File',
       items: [
         { label: 'Refresh', shortcut: 'F5', action: refresh, disabled: busy },
-        { label: 'Rescan (elevate)', action: elevate, disabled: snap?.mode !== 'readonly' },
+        { label: 'Rescan (elevate)', action: elevate, disabled: snap?.mode !== 'readonly' || elevating },
         { sep: true },
         { label: 'Exit', shortcut: 'Ctrl+Q', action: () => api.exit() },
       ],

@@ -4,7 +4,7 @@
 //! An existing CrystalDiskInfo `Smart` folder can be copied in and keeps working.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -74,9 +74,21 @@ fn series(d: &Disk) -> Vec<(String, u64)> {
     v
 }
 
+/// Value of the last line of a history CSV. Only the tail of the file is read: the files
+/// grow for as long as a disk is in use, and this runs for every series on every refresh.
 fn last_value(csv: &Path) -> Option<String> {
-    let s = fs::read_to_string(csv).ok()?;
-    s.lines().rev().find(|l| !l.trim().is_empty())?.split(',').nth(1).map(|v| v.trim().to_string())
+    const TAIL: u64 = 256; // a line is "YYYY/MM/DD HH:MM:SS,<u64>" = at most 40 bytes
+    let mut f = fs::File::open(csv).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(TAIL);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    f.read_to_end(&mut buf).ok()?;
+    let s = String::from_utf8_lossy(&buf);
+    // A tail that starts mid-file may begin with a cut line: skip it.
+    let skip = usize::from(start > 0);
+    let last = s.lines().skip(skip).filter(|l| !l.trim().is_empty()).last()?;
+    last.split(',').nth(1).map(|v| v.trim().to_string())
 }
 
 /// Records the current state of every disk with readable S.M.A.R.T. data.
@@ -188,5 +200,22 @@ mod tests {
         let ini = Ini::load(&root.join(&key).join("Smart.ini"));
         assert_eq!(ini.get(&format!("{key}THRESHOLD"), "0A"), Some("30"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn last_value_reads_tail() {
+        let dir = std::env::temp_dir().join(format!("diskinfors-tail-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("Temperature.csv");
+        assert_eq!(last_value(&csv), None);
+        let mut s: String = (0..1000).map(|i| format!("2026/12/14 10:00:00,{i}\n")).collect();
+        fs::write(&csv, &s).unwrap();
+        assert_eq!(last_value(&csv).as_deref(), Some("999"));
+        s.push_str("2026/12/14 11:00:00,12345678901234567890\n\n");
+        fs::write(&csv, &s).unwrap();
+        assert_eq!(last_value(&csv).as_deref(), Some("12345678901234567890"));
+        fs::write(&csv, "2026/12/14 10:00:00,7").unwrap();
+        assert_eq!(last_value(&csv).as_deref(), Some("7"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

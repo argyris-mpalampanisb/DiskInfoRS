@@ -5,6 +5,7 @@ mod settings;
 mod source;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +24,8 @@ struct AppState {
     disks: Mutex<Vec<Disk>>,
     last_refresh: Mutex<Option<String>>,
     last_error: Mutex<Option<String>>,
+    /// Set while a pkexec prompt is open, so a second Elevate can't start a second helper.
+    elevating: AtomicBool,
     initial_disk: Option<String>,
     initial_graph: bool,
 }
@@ -123,10 +126,12 @@ async fn refresh(state: State<'_, Shared>) -> Result<Snapshot, String> {
 async fn elevate(state: State<'_, Shared>) -> Result<Snapshot, String> {
     let s = state.inner().clone();
     blocking(move || {
-        if lock(&s.source).mode() != "readonly" {
+        if lock(&s.source).mode() != "readonly" || s.elevating.swap(true, Ordering::AcqRel) {
             return Ok(s.snapshot());
         }
-        let helper = source::start_helper()?;
+        let started = source::start_helper();
+        s.elevating.store(false, Ordering::Release);
+        let helper = started?;
         *lock(&s.source) = Source::Helper(helper);
         s.refresh();
         Ok(s.snapshot())
@@ -201,6 +206,17 @@ fn spawn_auto_refresh(app: AppHandle, state: Shared) {
     });
 }
 
+/// Whether at least 100x50 px of the window's top part would be on some monitor (title bar reachable).
+fn on_screen(monitors: &[tauri::Monitor], g: &WindowGeom) -> bool {
+    monitors.is_empty()
+        || monitors.iter().any(|m| {
+            let (p, sz) = (m.position(), m.size());
+            let (right, bottom) = (p.x + sz.width as i32, p.y + sz.height as i32);
+            let overlap_x = (g.x + g.width as i32).min(right) - g.x.max(p.x);
+            g.y >= p.y - 10 && g.y + 50 <= bottom && overlap_x >= 100
+        })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let demo = args.iter().any(|a| a == "--demo") || std::env::var_os("DISKINFORS_DEMO").is_some();
@@ -219,6 +235,7 @@ fn main() {
         disks: Mutex::new(Vec::new()),
         last_refresh: Mutex::new(None),
         last_error: Mutex::new(None),
+        elevating: AtomicBool::new(false),
         initial_disk,
         initial_graph: args.iter().any(|a| a == "--graph"),
     });
@@ -231,7 +248,10 @@ fn main() {
             let win = app.get_webview_window("main").ok_or("main window missing")?;
             if let Some(g) = lock(&state.settings).window {
                 let _ = win.set_size(PhysicalSize::new(g.width, g.height));
-                let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
+                // Skip a position saved on a monitor that is gone, or the window opens off-screen.
+                if on_screen(&win.available_monitors().unwrap_or_default(), &g) {
+                    let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
+                }
             }
             let st = state.clone();
             let w2 = win.clone();
